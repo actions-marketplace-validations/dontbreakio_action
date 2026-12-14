@@ -225,10 +225,100 @@ async function pollUntilTerminal({ baseUrl, runId, apiKey, pollIntervalMs, timeo
 }
 
 // ---------------------------------------------------------------------------
+// Partial runs
+// ---------------------------------------------------------------------------
+
+/** The API names a screen by its device: `mobile` is the phone, `desktop` the laptop. */
+function screenName(device) {
+  return device === 'mobile' ? 'phone' : 'laptop';
+}
+
+/** A check's title without trailing dots or spaces; '' when it has none. */
+function checkTitle(check) {
+  return String(check.title ?? '').replace(/[ \t.]+$/, '');
+}
+
+/**
+ * The API's `screensNotRunDetail`: the checks that ran without a screen they
+ * are switched on for, because that screen has no steps yet (a phone not
+ * built). Each entry is `{ uuid, title, devices: ['mobile' | 'desktop'] }`.
+ * An older API sends nothing, so anything that isn't such a list is empty.
+ */
+function normalizeScreensNotRunDetail(detail) {
+  if (!Array.isArray(detail)) return [];
+  return detail.filter((check) => check && Array.isArray(check.devices) && check.devices.length > 0);
+}
+
+/**
+ * One sentence per screen that did not run, worded as the DontBreak app words
+ * it: which check, which screen, and the two ways to fix it.
+ */
+function describeScreensNotRun(detail) {
+  return detail
+    .flatMap((check) => {
+      const title = checkTitle(check);
+      const name = title !== '' ? `"${title}"` : 'A check';
+      return check.devices.map((device) => {
+        const screen = screenName(device);
+        return `${name} did not run on the ${screen}, as its ${screen} isn't built: build it or switch the ${screen} off in the check's Screens.`;
+      });
+    })
+    .join(' ');
+}
+
+/**
+ * Why a run is partial, for the error annotation. Each count is named only
+ * when it is above 0, so a run whose tests all launched never reads
+ * "0 test(s) never launched".
+ */
+function describePartial({ notLaunched, screensNotRun, screensNotRunDetail }) {
+  const reasons = [];
+  if (notLaunched > 0) {
+    reasons.push(`${notLaunched} test(s) never launched.`);
+  }
+  if (screensNotRunDetail.length > 0) {
+    reasons.push(describeScreensNotRun(screensNotRunDetail));
+  } else if (screensNotRun > 0) {
+    reasons.push(`${screensNotRun} screen(s) did not run because they are not built yet.`);
+  }
+  return reasons.length > 0 ? reasons.join(' ') : 'not every test in the suite ran.';
+}
+
+/** Why a run is partial, for the job summary's one line. */
+function summarizePartial({ notLaunched, screensNotRun, screensNotRunDetail }) {
+  const detail = normalizeScreensNotRunDetail(screensNotRunDetail);
+  const parts = [];
+  if (notLaunched > 0) {
+    parts.push(`${notLaunched} test(s) never launched`);
+  }
+  if (detail.length > 0) {
+    parts.push(
+      ...detail.map((check) => `${checkTitle(check) || 'Untitled check'}: ${check.devices.map(screenName).join(' and ')} not built`)
+    );
+  } else if (screensNotRun > 0) {
+    parts.push(`${screensNotRun} screen(s) not built yet`);
+  }
+  return parts.length > 0 ? parts.join('; ') : 'not every test in the suite ran';
+}
+
+// ---------------------------------------------------------------------------
 // Job summary
 // ---------------------------------------------------------------------------
 
-function buildSummaryMarkdown({ testName, status, passed, failed, totalTests, durationMs, reportUrl, partial, notLaunched, needsReview }) {
+function buildSummaryMarkdown({
+  testName,
+  status,
+  passed,
+  failed,
+  totalTests,
+  durationMs,
+  reportUrl,
+  partial,
+  notLaunched,
+  screensNotRun,
+  screensNotRunDetail,
+  needsReview,
+}) {
   const lines = [
     '## DontBreak — E2E Test Suite',
     '',
@@ -236,7 +326,7 @@ function buildSummaryMarkdown({ testName, status, passed, failed, totalTests, du
     `**Result:** ${status}`,
     `**Passed:** ${passed ?? 'n/a'}${totalTests != null ? ` / ${totalTests}` : ''}`,
     `**Failed:** ${failed ?? 'n/a'}`,
-    ...(partial ? [`**Partial run:** yes — ${notLaunched ?? 0} test(s) never launched`] : []),
+    ...(partial ? [`**Partial run:** yes — ${summarizePartial({ notLaunched, screensNotRun, screensNotRunDetail })}`] : []),
     ...(needsReview ? [`**Needs review:** ${needsReview} AI check(s) could not run because the AI service was unavailable`] : []),
   ];
   if (durationMs != null) {
@@ -302,7 +392,7 @@ async function run() {
   });
 
   const outcome = decideOutcome(result, timedOut);
-  const { finalStatus, passed, failed, partial, notLaunched, needsReview } = outcome;
+  const { finalStatus, passed, failed, partial, notLaunched, screensNotRun, screensNotRunDetail, needsReview } = outcome;
   const reportUrl = result ? result.reportUrl ?? '' : '';
 
   setOutput('status', finalStatus);
@@ -310,6 +400,7 @@ async function run() {
   setOutput('failed', String(failed));
   setOutput('partial', String(partial));
   setOutput('not-launched', String(notLaunched));
+  setOutput('screens-not-run', String(screensNotRun));
   setOutput('needs-review', String(needsReview));
   setOutput('report-url', reportUrl);
 
@@ -324,6 +415,8 @@ async function run() {
       reportUrl,
       partial,
       notLaunched,
+      screensNotRun,
+      screensNotRunDetail,
       needsReview,
     })
   );
@@ -355,9 +448,11 @@ async function run() {
 
 /**
  * Decide whether the workflow step should go red. A run the API reports as
- * `passed` can still be `partial` (some tests never launched — quota, capacity,
- * or a cancelled stage), and a gate that only reads `status` would wave a
- * half-executed suite through. Partial is therefore a failure here.
+ * `passed` can still be `partial`: some tests never launched (quota, capacity,
+ * or a cancelled stage), or a test ran without a screen it is switched on for
+ * because that screen has no steps yet (a phone not built). A gate that only
+ * reads `status` would wave a half-executed suite through, so partial is a
+ * failure here.
  */
 function decideOutcome(result, timedOut) {
   const finalStatus = timedOut ? 'timeout' : result ? result.status : 'unknown';
@@ -365,6 +460,10 @@ function decideOutcome(result, timedOut) {
   const failed = result ? result.failed ?? 0 : 0;
   const partial = Boolean(result && result.partial);
   const notLaunched = result ? result.notLaunched ?? 0 : 0;
+  const screensNotRunDetail = normalizeScreensNotRunDetail(result ? result.screensNotRunDetail : undefined);
+  const screensNotRun = result
+    ? result.screensNotRun ?? screensNotRunDetail.reduce((count, check) => count + check.devices.length, 0)
+    : 0;
   // AI checks that couldn't run (AI service unavailable) don't fail the run,
   // but they weren't verified either, so say so.
   const needsReview = result ? result.needsReview ?? 0 : 0;
@@ -379,14 +478,18 @@ function decideOutcome(result, timedOut) {
     exitCode = 1;
   } else if (partial) {
     exitCode = 1;
-    message = `finished with status "${finalStatus}" but the run was partial: ${notLaunched} test(s) never launched (${passed} passed, ${failed} failed). Treating as a failure.`;
+    message = `finished with status "${finalStatus}" (${passed} passed, ${failed} failed) but the run was partial: ${describePartial({
+      notLaunched,
+      screensNotRun,
+      screensNotRunDetail,
+    })} Treating as a failure.`;
   }
 
   if (needsReview > 0 && !timedOut) {
     message += ` ${needsReview} AI check(s) could not run because the AI service was unavailable; check them in the report.`;
   }
 
-  return { finalStatus, passed, failed, partial, notLaunched, needsReview, exitCode, message };
+  return { finalStatus, passed, failed, partial, notLaunched, screensNotRun, screensNotRunDetail, needsReview, exitCode, message };
 }
 
 // Only auto-run when executed directly (`node index.mjs`), not when imported

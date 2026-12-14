@@ -231,3 +231,176 @@ test('buildSummaryMarkdown lists AI checks that need review', async () => {
   const md = buildSummaryMarkdown({ testName: 'Checkout', status: 'passed', passed: 3, failed: 0, totalTests: 3, needsReview: 1 });
   assert.match(md, /\*\*Needs review:\*\* 1 AI check\(s\) could not run/);
 });
+
+// ─── screens that did not run (a check's phone or laptop isn't built) ───────
+
+const addATodoPhoneNotBuilt = {
+  status: 'passed',
+  passed: 1,
+  failed: 0,
+  totalTests: 1,
+  partial: true,
+  notLaunched: 0,
+  screensNotRun: 1,
+  screensNotRunDetail: [{ uuid: 'test-uuid-1', title: 'Add a to-do', devices: ['mobile'] }],
+};
+
+test('decideOutcome names the check whose phone is not built, and never says "0 test(s) never launched"', async () => {
+  const { decideOutcome } = await import('../index.mjs');
+  const outcome = decideOutcome(addATodoPhoneNotBuilt, false);
+  assert.equal(outcome.exitCode, 1);
+  assert.equal(outcome.partial, true);
+  assert.equal(outcome.screensNotRun, 1);
+  assert.deepEqual(outcome.screensNotRunDetail, addATodoPhoneNotBuilt.screensNotRunDetail);
+  assert.doesNotMatch(outcome.message, /never launched/);
+  assert.match(
+    outcome.message,
+    /"Add a to-do" did not run on the phone, as its phone isn't built: build it or switch the phone off in the check's Screens\./
+  );
+  assert.match(outcome.message, /Treating as a failure\.$/);
+});
+
+test('decideOutcome keeps the never-launched count next to the screens that did not run', async () => {
+  const { decideOutcome } = await import('../index.mjs');
+  const outcome = decideOutcome({ ...addATodoPhoneNotBuilt, notLaunched: 2 }, false);
+  assert.equal(outcome.exitCode, 1);
+  assert.match(outcome.message, /2 test\(s\) never launched/);
+  assert.match(outcome.message, /"Add a to-do" did not run on the phone/);
+});
+
+test('decideOutcome names every screen of every check, and an untitled check as "A check"', async () => {
+  const { decideOutcome } = await import('../index.mjs');
+  const outcome = decideOutcome(
+    {
+      ...addATodoPhoneNotBuilt,
+      screensNotRun: 3,
+      screensNotRunDetail: [
+        { uuid: 'a', title: 'Checkout. ', devices: ['desktop', 'mobile'] },
+        { uuid: 'b', title: null, devices: ['mobile'] },
+      ],
+    },
+    false
+  );
+  assert.match(outcome.message, /"Checkout" did not run on the laptop, as its laptop isn't built/);
+  assert.match(outcome.message, /"Checkout" did not run on the phone, as its phone isn't built/);
+  assert.match(outcome.message, /A check did not run on the phone, as its phone isn't built/);
+});
+
+test('decideOutcome falls back to the count when the API sends no detail', async () => {
+  const { decideOutcome } = await import('../index.mjs');
+  const outcome = decideOutcome({ status: 'passed', passed: 1, failed: 0, partial: true, notLaunched: 0, screensNotRun: 2 }, false);
+  assert.equal(outcome.exitCode, 1);
+  assert.equal(outcome.screensNotRun, 2);
+  assert.doesNotMatch(outcome.message, /never launched/);
+  assert.match(outcome.message, /2 screen\(s\) did not run because they are not built yet/);
+});
+
+test('decideOutcome does not print a zero count for a partial run with no counts (skipped tests, older API)', async () => {
+  const { decideOutcome } = await import('../index.mjs');
+  const outcome = decideOutcome({ status: 'passed', passed: 2, failed: 0, partial: true, notLaunched: 0, skipped: 1 }, false);
+  assert.equal(outcome.exitCode, 1);
+  assert.equal(outcome.screensNotRun, 0);
+  assert.doesNotMatch(outcome.message, /\b0 test\(s\)/);
+  assert.match(outcome.message, /partial/);
+});
+
+test('buildSummaryMarkdown lists the check and the screen that is not built', async () => {
+  const { buildSummaryMarkdown } = await import('../index.mjs');
+  const md = buildSummaryMarkdown({
+    testName: 'Smoke',
+    status: 'passed',
+    passed: 1,
+    failed: 0,
+    totalTests: 1,
+    partial: true,
+    notLaunched: 0,
+    screensNotRun: 1,
+    screensNotRunDetail: addATodoPhoneNotBuilt.screensNotRunDetail,
+  });
+  assert.match(md, /^\*\*Partial run:\*\* yes — Add a to-do: phone not built$/m);
+  assert.doesNotMatch(md, /never launched/);
+});
+
+test('buildSummaryMarkdown keeps the never-launched count only when it is above 0', async () => {
+  const { buildSummaryMarkdown } = await import('../index.mjs');
+  const both = buildSummaryMarkdown({
+    status: 'passed',
+    partial: true,
+    notLaunched: 2,
+    screensNotRun: 2,
+    screensNotRunDetail: [{ uuid: 'a', title: 'Checkout', devices: ['desktop', 'mobile'] }],
+  });
+  assert.match(both, /^\*\*Partial run:\*\* yes — 2 test\(s\) never launched; Checkout: laptop and phone not built$/m);
+
+  const neither = buildSummaryMarkdown({ status: 'passed', partial: true, notLaunched: 0 });
+  assert.match(neither, /^\*\*Partial run:\*\* yes/m);
+  assert.doesNotMatch(neither, /never launched/);
+});
+
+test('run() writes the screens-not-run output and the summary line for a check whose phone is not built', async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { run } = await import('../index.mjs');
+
+  const dir = mkdtempSync(join(tmpdir(), 'dontbreak-action-'));
+  const outputPath = join(dir, 'output');
+  const summaryPath = join(dir, 'summary');
+  const env = {
+    'INPUT_SUITE-ID': 'suite-1',
+    'INPUT_API-KEY': 'key',
+    INPUT_SECRET: 'secret',
+    'INPUT_BASE-URL': 'http://example.invalid',
+    GITHUB_OUTPUT: outputPath,
+    GITHUB_STEP_SUMMARY: summaryPath,
+  };
+  const savedEnv = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+
+  const originalFetch = global.fetch;
+  const originalLog = console.log;
+  const logged = [];
+  global.fetch = async (url) =>
+    String(url).includes('/api/launch/suite/')
+      ? new Response(
+          JSON.stringify({
+            status: 'running',
+            runId: 'run-1',
+            testName: 'Smoke',
+            launched: 1,
+            totalTests: 1,
+            partial: true,
+            screensNotRun: 1,
+            screensNotRunDetail: addATodoPhoneNotBuilt.screensNotRunDetail,
+            message:
+              "Test suite launched, but not on every screen. \"Add a to-do\" did not run on the phone, as its phone isn't built: build it or switch the phone off in the check's Screens.",
+          }),
+          { status: 200 }
+        )
+      : new Response(JSON.stringify(addATodoPhoneNotBuilt), { status: 200 });
+  console.log = (line) => logged.push(String(line));
+
+  try {
+    await run();
+    const outputs = readFileSync(outputPath, 'utf8');
+    assert.match(outputs, /^partial=true$/m);
+    assert.match(outputs, /^not-launched=0$/m);
+    assert.match(outputs, /^screens-not-run=1$/m);
+    const summary = readFileSync(summaryPath, 'utf8');
+    assert.match(summary, /^\*\*Partial run:\*\* yes — Add a to-do: phone not built$/m);
+    const errorLine = logged.find((line) => line.startsWith('::error::'));
+    assert.ok(errorLine, 'the step reports an error annotation');
+    assert.doesNotMatch(errorLine, /never launched/);
+    assert.match(errorLine, /"Add a to-do" did not run on the phone/);
+    assert.equal(process.exitCode, 1);
+  } finally {
+    console.log = originalLog;
+    global.fetch = originalFetch;
+    process.exitCode = 0;
+    for (const [name, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

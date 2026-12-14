@@ -39,8 +39,9 @@ The action launches the suite through the DontBreak API, polls the run until it 
 | `status` | `passed`, `failed`, `cancelled`, `timeout`, or `running` (when `wait: 'false'`). |
 | `passed` | Number of tests that passed. |
 | `failed` | Number of tests that failed. |
-| `partial` | `true` when some suite tests never launched (quota, capacity, cancelled stage). The step fails in that case even if `status` is `passed`. |
+| `partial` | `true` when some suite tests never launched (quota, capacity, cancelled stage), or a test ran without a screen it is switched on for because that screen has no steps yet, such as a phone not built (`screens-not-run`). The step fails in that case even if `status` is `passed`, and the error and the job summary name each check and screen, e.g. `Add a to-do: phone not built`. |
 | `not-launched` | Number of suite tests that never launched. |
+| `screens-not-run` | Number of screens that did not run because they are not built yet (one per check and screen). Build the screen, or switch it off in the check's **Settings** → **Screens**. |
 | `needs-review` | Number of AI checks that couldn't run because the AI service was unavailable. They don't fail the run; the step logs a warning and the job summary lists them. |
 | `report-url` | Link to the full report in DontBreak. |
 
@@ -49,7 +50,7 @@ The action launches the suite through the DontBreak API, polls the run until it 
 With `wait: 'true'` (the default), the job step:
 
 - exits **0** when every test in the suite passes,
-- exits **non-zero** when the run ends `failed` or `cancelled`, or when `timeout-minutes` elapses,
+- exits **non-zero** when the run ends `failed` or `cancelled`, when it is `partial` (see [Outputs](#outputs)), or when `timeout-minutes` elapses,
 - writes a job summary with the result, pass/fail counts, duration, and a link to the report.
 
 A quota-exhausted or inactive subscription fails the launch immediately with a clear error (HTTP 402), as do invalid credentials (401), a disabled integration (403), and an unknown suite (404) — the step never reports green unless tests actually ran.

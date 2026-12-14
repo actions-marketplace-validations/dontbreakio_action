@@ -40,9 +40,11 @@ outputs:
   failed:
     description: 'Number of tests that failed.'
   partial:
-    description: '"true" when some suite tests never launched; the step fails in that case'
+    description: '"true" when some suite tests never launched, or a test ran without a screen it is switched on for because that screen has no steps yet; the step fails in that case'
   not-launched:
     description: 'Number of suite tests that never launched'
+  screens-not-run:
+    description: 'Number of screens that did not run because they are not built yet (a check switched on for the phone whose phone has no steps)'
   needs-review:
     description: 'Number of AI checks that could not run because the AI service was unavailable (the run does not fail for them)'
   report-url:
