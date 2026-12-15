@@ -1,29 +1,32 @@
-name: 'DontBreak — Run E2E Test Suite'
-description: 'Launch a DontBreak visual end-to-end test suite and optionally wait for the result to gate your pipeline.'
+name: 'DontBreak — Run Journey Checks'
+description: 'Run a group of DontBreak user journey checks in real browsers and gate your pipeline on the result.'
 author: 'DontBreak'
 branding:
   icon: 'check-circle'
   color: 'green'
 inputs:
+  group-id:
+    description: "The ID of the DontBreak group of checks to run: the UUID in the group's address in the app. Required unless the old suite-id is given."
+    required: false
   suite-id:
-    description: 'The ID of the DontBreak test suite to run.'
-    required: true
+    description: 'Old name for group-id. Still works; use group-id in new workflows.'
+    required: false
   api-key:
     description: 'The DontBreak API key used to authenticate the request.'
     required: true
   secret:
-    description: 'The DontBreak suite secret used to authenticate the launch request.'
+    description: 'The DontBreak secret that comes with the API key (More → CI/CD pipelines in the app).'
     required: true
   base-url:
     description: 'Base URL of the DontBreak API.'
     required: false
     default: 'https://app.dontbreak.io'
   wait:
-    description: "Whether to wait for the suite run to reach a terminal status before finishing the action. Set to 'false' to fire-and-forget."
+    description: "Whether to wait for the run to finish and gate the job on its result. Set to 'false' to fire-and-forget."
     required: false
     default: 'true'
   timeout-minutes:
-    description: 'Maximum number of minutes to wait for the suite run to finish before failing with a timeout.'
+    description: 'Maximum number of minutes to wait for the run to finish before failing with a timeout.'
     required: false
     default: '30'
   poll-interval:
@@ -32,17 +35,17 @@ inputs:
     default: '10'
 outputs:
   run-id:
-    description: 'The unique run ID for this suite execution.'
+    description: 'The unique ID of this run.'
   status:
     description: "Final status of the run: 'running' (when wait is false), 'passed', 'failed', 'cancelled', or 'timeout'."
   passed:
-    description: 'Number of tests that passed.'
+    description: 'Number of checks that passed.'
   failed:
-    description: 'Number of tests that failed.'
+    description: 'Number of checks that failed.'
   partial:
-    description: '"true" when some suite tests never launched, or a test ran without a screen it is switched on for because that screen has no steps yet; the step fails in that case'
+    description: '"true" when some checks in the group never launched, or a check ran without a screen it is switched on for because that screen has no steps yet; the step fails in that case'
   not-launched:
-    description: 'Number of suite tests that never launched'
+    description: 'Number of checks in the group that never launched'
   screens-not-run:
     description: 'Number of screens that did not run because they are not built yet (a check switched on for the phone whose phone has no steps)'
   needs-review:

@@ -245,7 +245,7 @@ const addATodoPhoneNotBuilt = {
   screensNotRunDetail: [{ uuid: 'test-uuid-1', title: 'Add a to-do', devices: ['mobile'] }],
 };
 
-test('decideOutcome names the check whose phone is not built, and never says "0 test(s) never launched"', async () => {
+test('decideOutcome names the check whose phone is not built, and never says "0 check(s) never launched"', async () => {
   const { decideOutcome } = await import('../index.mjs');
   const outcome = decideOutcome(addATodoPhoneNotBuilt, false);
   assert.equal(outcome.exitCode, 1);
@@ -264,7 +264,7 @@ test('decideOutcome keeps the never-launched count next to the screens that did 
   const { decideOutcome } = await import('../index.mjs');
   const outcome = decideOutcome({ ...addATodoPhoneNotBuilt, notLaunched: 2 }, false);
   assert.equal(outcome.exitCode, 1);
-  assert.match(outcome.message, /2 test\(s\) never launched/);
+  assert.match(outcome.message, /2 check\(s\) never launched/);
   assert.match(outcome.message, /"Add a to-do" did not run on the phone/);
 });
 
@@ -300,7 +300,7 @@ test('decideOutcome does not print a zero count for a partial run with no counts
   const outcome = decideOutcome({ status: 'passed', passed: 2, failed: 0, partial: true, notLaunched: 0, skipped: 1 }, false);
   assert.equal(outcome.exitCode, 1);
   assert.equal(outcome.screensNotRun, 0);
-  assert.doesNotMatch(outcome.message, /\b0 test\(s\)/);
+  assert.doesNotMatch(outcome.message, /\b0 (test|check)\(s\)/);
   assert.match(outcome.message, /partial/);
 });
 
@@ -330,11 +330,110 @@ test('buildSummaryMarkdown keeps the never-launched count only when it is above 
     screensNotRun: 2,
     screensNotRunDetail: [{ uuid: 'a', title: 'Checkout', devices: ['desktop', 'mobile'] }],
   });
-  assert.match(both, /^\*\*Partial run:\*\* yes — 2 test\(s\) never launched; Checkout: laptop and phone not built$/m);
+  assert.match(both, /^\*\*Partial run:\*\* yes — 2 check\(s\) never launched; Checkout: laptop and phone not built$/m);
 
   const neither = buildSummaryMarkdown({ status: 'passed', partial: true, notLaunched: 0 });
   assert.match(neither, /^\*\*Partial run:\*\* yes/m);
   assert.doesNotMatch(neither, /never launched/);
+});
+
+/**
+ * Run the action once with the given inputs and a fake API that answers every
+ * launch with one passed check. Returns the launch URLs it was called with,
+ * the log lines, any thrown error and the exit code, and restores the
+ * environment afterwards.
+ */
+async function runWithInputs(inputs) {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { run } = await import('../index.mjs');
+
+  const dir = mkdtempSync(join(tmpdir(), 'dontbreak-action-'));
+  const env = {
+    'INPUT_GROUP-ID': '',
+    'INPUT_SUITE-ID': '',
+    'INPUT_API-KEY': 'key',
+    INPUT_SECRET: 'secret',
+    'INPUT_BASE-URL': 'http://example.invalid',
+    GITHUB_OUTPUT: join(dir, 'output'),
+    GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+    ...inputs,
+  };
+  const savedEnv = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+
+  const originalFetch = global.fetch;
+  const originalLog = console.log;
+  const launchUrls = [];
+  const logged = [];
+  global.fetch = async (url) => {
+    if (String(url).includes('/api/launch/suite/')) {
+      launchUrls.push(String(url));
+      return new Response(JSON.stringify({ status: 'running', runId: 'run-1', testName: 'Smoke', launched: 1, totalTests: 1 }), {
+        status: 200,
+      });
+    }
+    return new Response(JSON.stringify({ status: 'passed', passed: 1, failed: 0, totalTests: 1 }), { status: 200 });
+  };
+  console.log = (line) => logged.push(String(line));
+
+  let error = null;
+  try {
+    await run();
+  } catch (err) {
+    error = err;
+  } finally {
+    console.log = originalLog;
+    global.fetch = originalFetch;
+    for (const [name, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const exitCode = process.exitCode ?? 0;
+  process.exitCode = 0;
+  return { launchUrls, logged, error, exitCode };
+}
+
+test('run() launches the group named by group-id', async () => {
+  const { launchUrls, error, exitCode } = await runWithInputs({ 'INPUT_GROUP-ID': 'group-1' });
+  assert.equal(error, null);
+  assert.deepEqual(launchUrls, ['http://example.invalid/api/launch/suite/group-1']);
+  assert.equal(exitCode, 0);
+});
+
+test('run() still accepts the old suite-id input', async () => {
+  const { launchUrls, error } = await runWithInputs({ 'INPUT_SUITE-ID': 'old-1' });
+  assert.equal(error, null);
+  assert.deepEqual(launchUrls, ['http://example.invalid/api/launch/suite/old-1']);
+});
+
+test('run() prefers group-id when both inputs are set', async () => {
+  const { launchUrls } = await runWithInputs({ 'INPUT_GROUP-ID': 'group-1', 'INPUT_SUITE-ID': 'old-1' });
+  assert.deepEqual(launchUrls, ['http://example.invalid/api/launch/suite/group-1']);
+});
+
+test('run() asks for group-id when neither input is set', async () => {
+  const { launchUrls, error } = await runWithInputs({});
+  assert.deepEqual(launchUrls, []);
+  assert.match(error.message, /Input required and not supplied: group-id/);
+});
+
+test('run() speaks of the group and its checks in the log', async () => {
+  const { logged } = await runWithInputs({ 'INPUT_GROUP-ID': 'group-1' });
+  assert.ok(logged.some((line) => /^Launching DontBreak group group-1 against /.test(line)));
+  assert.ok(logged.some((line) => line === 'Launched 1 of 1 checks.'));
+  assert.ok(!logged.some((line) => /suite/i.test(line)), 'no log line says suite');
+});
+
+test('buildSummaryMarkdown names the group, not a suite', async () => {
+  const { buildSummaryMarkdown } = await import('../index.mjs');
+  const md = buildSummaryMarkdown({ testName: 'Smoke', status: 'passed', passed: 1, failed: 0, totalTests: 1 });
+  assert.match(md, /^## DontBreak: journey checks$/m);
+  assert.match(md, /^\*\*Group:\*\* Smoke$/m);
+  assert.doesNotMatch(md, /suite/i);
 });
 
 test('run() writes the screens-not-run output and the summary line for a check whose phone is not built', async () => {

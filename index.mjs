@@ -13,8 +13,8 @@ import { appendFileSync } from 'node:fs';
 /**
  * GitHub exposes each workflow input as an environment variable named
  * INPUT_<name>, where <name> is the input name upper-cased and with spaces
- * turned into underscores. Dashes are left untouched, so `suite-id` becomes
- * `INPUT_SUITE-ID` (verified against GitHub's documented convention and by
+ * turned into underscores. Dashes are left untouched, so `group-id` becomes
+ * `INPUT_GROUP-ID` (verified against GitHub's documented convention and by
  * inspecting `env | grep INPUT_` inside a live workflow run).
  */
 function getInput(name, { required = false } = {}) {
@@ -115,8 +115,9 @@ function summarizeBody(text) {
   return trimmed.length > 200 ? `${trimmed.slice(0, 200)}…` : trimmed;
 }
 
-async function launchSuite({ baseUrl, suiteId, apiKey, secret }) {
-  const url = `${baseUrl}/api/launch/suite/${encodeURIComponent(suiteId)}`;
+async function launchGroup({ baseUrl, groupId, apiKey, secret }) {
+  // The API still calls a group a suite in its path.
+  const url = `${baseUrl}/api/launch/suite/${encodeURIComponent(groupId)}`;
   const result = await requestJson(url, {
     method: 'POST',
     headers: {
@@ -128,14 +129,14 @@ async function launchSuite({ baseUrl, suiteId, apiKey, secret }) {
   });
 
   if (result.networkError) {
-    throw new Error(`Network error while launching suite ${suiteId}: ${result.networkError.message}`);
+    throw new Error(`Network error while launching group ${groupId}: ${result.networkError.message}`);
   }
 
   const { response, data, parseError, text } = result;
 
   if (!response.ok) {
     const message = data && data.message ? data.message : summarizeBody(text);
-    throw new Error(`Failed to launch suite (HTTP ${response.status}): ${message}`);
+    throw new Error(`Failed to launch group (HTTP ${response.status}): ${message}`);
   }
 
   if (parseError || !data) {
@@ -145,7 +146,7 @@ async function launchSuite({ baseUrl, suiteId, apiKey, secret }) {
   }
 
   if (data.status === 'error') {
-    throw new Error(`Failed to launch suite: ${data.message || 'unknown error'}`);
+    throw new Error(`Failed to launch group: ${data.message || 'unknown error'}`);
   }
 
   return data;
@@ -268,20 +269,20 @@ function describeScreensNotRun(detail) {
 
 /**
  * Why a run is partial, for the error annotation. Each count is named only
- * when it is above 0, so a run whose tests all launched never reads
- * "0 test(s) never launched".
+ * when it is above 0, so a run whose checks all launched never reads
+ * "0 check(s) never launched".
  */
 function describePartial({ notLaunched, screensNotRun, screensNotRunDetail }) {
   const reasons = [];
   if (notLaunched > 0) {
-    reasons.push(`${notLaunched} test(s) never launched.`);
+    reasons.push(`${notLaunched} check(s) never launched.`);
   }
   if (screensNotRunDetail.length > 0) {
     reasons.push(describeScreensNotRun(screensNotRunDetail));
   } else if (screensNotRun > 0) {
     reasons.push(`${screensNotRun} screen(s) did not run because they are not built yet.`);
   }
-  return reasons.length > 0 ? reasons.join(' ') : 'not every test in the suite ran.';
+  return reasons.length > 0 ? reasons.join(' ') : 'not every check in the group ran.';
 }
 
 /** Why a run is partial, for the job summary's one line. */
@@ -289,7 +290,7 @@ function summarizePartial({ notLaunched, screensNotRun, screensNotRunDetail }) {
   const detail = normalizeScreensNotRunDetail(screensNotRunDetail);
   const parts = [];
   if (notLaunched > 0) {
-    parts.push(`${notLaunched} test(s) never launched`);
+    parts.push(`${notLaunched} check(s) never launched`);
   }
   if (detail.length > 0) {
     parts.push(
@@ -298,7 +299,7 @@ function summarizePartial({ notLaunched, screensNotRun, screensNotRunDetail }) {
   } else if (screensNotRun > 0) {
     parts.push(`${screensNotRun} screen(s) not built yet`);
   }
-  return parts.length > 0 ? parts.join('; ') : 'not every test in the suite ran';
+  return parts.length > 0 ? parts.join('; ') : 'not every check in the group ran';
 }
 
 // ---------------------------------------------------------------------------
@@ -320,9 +321,9 @@ function buildSummaryMarkdown({
   needsReview,
 }) {
   const lines = [
-    '## DontBreak — E2E Test Suite',
+    '## DontBreak: journey checks',
     '',
-    `**Suite:** ${testName || '(unnamed)'}`,
+    `**Group:** ${testName || '(unnamed)'}`,
     `**Result:** ${status}`,
     `**Passed:** ${passed ?? 'n/a'}${totalTests != null ? ` / ${totalTests}` : ''}`,
     `**Failed:** ${failed ?? 'n/a'}`,
@@ -344,7 +345,11 @@ function buildSummaryMarkdown({
 // ---------------------------------------------------------------------------
 
 async function run() {
-  const suiteId = getInput('suite-id', { required: true });
+  // `suite-id` is the input's old name: workflows written before v1.3.0 still pass it.
+  const groupId = getInput('group-id') || getInput('suite-id');
+  if (groupId === '') {
+    throw new Error('Input required and not supplied: group-id');
+  }
   const apiKey = getInput('api-key', { required: true });
   const secret = getInput('secret', { required: true });
   const baseUrl = getInputOrDefault('base-url', 'https://app.dontbreak.io').replace(/\/+$/, '');
@@ -353,15 +358,15 @@ async function run() {
   const timeoutMinutes = Number(getInputOrDefault('timeout-minutes', '30')) || 30;
   const pollIntervalSeconds = Number(getInputOrDefault('poll-interval', '10')) || 10;
 
-  console.log(`Launching DontBreak suite ${suiteId} against ${baseUrl}...`);
-  const launch = await launchSuite({ baseUrl, suiteId, apiKey, secret });
+  console.log(`Launching DontBreak group ${groupId} against ${baseUrl}...`);
+  const launch = await launchGroup({ baseUrl, groupId, apiKey, secret });
 
   const runId = launch.runId;
-  console.log(`Run started: ${runId} (${launch.testName || 'unnamed suite'})`);
+  console.log(`Run started: ${runId} (${launch.testName || 'unnamed group'})`);
   if (launch.message) {
     console.log(launch.message);
   }
-  console.log(`Launched ${launch.launched ?? '?'} of ${launch.totalTests ?? '?'} tests.`);
+  console.log(`Launched ${launch.launched ?? '?'} of ${launch.totalTests ?? '?'} checks.`);
 
   setOutput('run-id', runId ?? '');
 
@@ -441,17 +446,17 @@ async function run() {
   }
 
   if (outcome.exitCode !== 0) {
-    errorAnnotation(`DontBreak suite run ${runId}: ${outcome.message}`);
+    errorAnnotation(`DontBreak group run ${runId}: ${outcome.message}`);
     process.exitCode = 1;
   }
 }
 
 /**
  * Decide whether the workflow step should go red. A run the API reports as
- * `passed` can still be `partial`: some tests never launched (quota, capacity,
- * or a cancelled stage), or a test ran without a screen it is switched on for
+ * `passed` can still be `partial`: some checks never launched (quota, capacity,
+ * or a cancelled stage), or a check ran without a screen it is switched on for
  * because that screen has no steps yet (a phone not built). A gate that only
- * reads `status` would wave a half-executed suite through, so partial is a
+ * reads `status` would wave a half-run group through, so partial is a
  * failure here.
  */
 function decideOutcome(result, timedOut) {

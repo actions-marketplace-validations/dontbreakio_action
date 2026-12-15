@@ -1,7 +1,7 @@
 {
   "name": "dontbreak-action",
   "version": "2.0.0",
-  "description": "GitHub Action that launches a DontBreak visual E2E test suite and gates your pipeline on the result.",
+  "description": "GitHub Action that runs a group of DontBreak user journey checks and gates your pipeline on the result.",
   "main": "index.mjs",
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
     "dontbreak",
     "github-action",
     "e2e",
+    "monitoring",
     "testing"
   ],
   "repository": {

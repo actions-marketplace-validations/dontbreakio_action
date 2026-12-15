@@ -3,8 +3,8 @@ name: E2E Smoke Test
 on:
   workflow_dispatch:
     inputs:
-      suite-id:
-        description: 'DontBreak suite ID to launch'
+      group-id:
+        description: 'DontBreak group ID to launch'
         required: true
         type: string
       base-url:
@@ -13,17 +13,17 @@ on:
         type: string
 
 jobs:
-  run-suite:
+  run-group:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run DontBreak suite
+      - name: Run DontBreak checks
         id: dontbreak
         continue-on-error: true
         uses: ./
         with:
-          suite-id: ${{ inputs.suite-id || vars.TEST_SUITE_ID }}
+          group-id: ${{ inputs.group-id || vars.TEST_SUITE_ID }}
           api-key: ${{ secrets.DONTBREAK_API_KEY }}
           secret: ${{ secrets.DONTBREAK_SECRET }}
           base-url: ${{ inputs.base-url || vars.TEST_BASE_URL }}
@@ -53,12 +53,12 @@ jobs:
           OUTCOME: ${{ steps.dontbreak.outcome }}
           STATUS: ${{ steps.dontbreak.outputs.status }}
         run: |
-          # The action gates the pipeline: a passing suite must succeed the step,
+          # The action gates the pipeline: a passing group must succeed the step,
           # any non-passing terminal status (failed/cancelled/timeout) must fail it.
           if [ "$STATUS" = "passed" ] && [ "$OUTCOME" != "success" ]; then
-            echo "::error::Suite passed but the action step did not succeed"; exit 1
+            echo "::error::Group passed but the action step did not succeed"; exit 1
           fi
           if [ "$STATUS" != "passed" ] && [ -n "$STATUS" ] && [ "$OUTCOME" != "failure" ]; then
-            echo "::error::Suite status '$STATUS' should have failed the gate but the step outcome was '$OUTCOME'"; exit 1
+            echo "::error::Group status '$STATUS' should have failed the gate but the step outcome was '$OUTCOME'"; exit 1
           fi
           echo "Gate behaved correctly: status='$STATUS' → step outcome='$OUTCOME'"
